@@ -346,7 +346,7 @@ jobs:
           // ---- graphics ----
           class CFont { public: TInt AscentInPixels() const { return 10; } TInt DescentInPixels() const { return 3; } TInt HeightInPixels() const { return 13; } };
           class CFbsBitmap : public CBase { public: TInt Create(const TSize&, TInt) { return 0; } void LockHeap() {} void UnlockHeap() {}
-              TUint32* DataAddress() const { return 0; } TInt DataStride() const { return 0; } };
+              TUint32* DataAddress() const { return 0; } static TInt ScanLineLength(TInt aW, TInt) { return aW * 4; } };
           enum { EColor16MU = 1 };
           class CGraphicsContext { public: enum TPenStyle { ENullPen, ESolidPen }; enum TBrushStyle { ENullBrush, ESolidBrush };
               enum TTextAlign { ELeft, ECenter, ERight }; };
@@ -3070,7 +3070,7 @@ jobs:
           cat > src/s60/imlac_log.h <<'IMLAC_EOF'
           // imlac_log.h - tiny crash-hunting logger. Every line is flushed at once, so the LAST line in the file
           // is the last step reached before a crash. Output goes to RDebug (EKA2L1 shows it in its log)
-          // and to <private dir>\\imlac_log.txt  (C:\\private\\A1A5C0DE\\imlac_log.txt).
+          // and to C:\\Data\\imlac_log.txt  (C:\\Data\\imlac_log.txt).
           #ifndef IMLAC_LOG_H
           #define IMLAC_LOG_H
           #ifdef SYMBIAN_STUB_H
@@ -3106,9 +3106,8 @@ jobs:
                   {
                   return;
                   }
-              gFs.CreatePrivatePath(EDriveC);
-              gFs.SetSessionToPrivate(EDriveC);
-              if (gFile.Replace(gFs, _L("imlac_log.txt"), EFileWrite | EFileShareAny) == KErrNone)
+              // C:\Data is visible in the phone's File manager, the private dir is not
+              if (gFile.Replace(gFs, _L("C:\\Data\\imlac_log.txt"), EFileWrite | EFileShareAny) == KErrNone)
                   {
                   gState = 1;
                   }
@@ -3641,7 +3640,7 @@ jobs:
               iFrame->LockHeap();
               {
               u32* cpx = (u32*)iFrame->DataAddress();
-              const TInt cstride = iFrame->DataStride();
+              const TInt cstride = CFbsBitmap::ScanLineLength(KCrtW, EColor16MU);   // DataStride() is newer than S60v3
               ILOG(_L("Container: initial clear px=0x%x strideBytes=%d"), (TUint)cpx, cstride);
               if (cpx && cstride >= KCrtW * 4)
                   {
@@ -3753,7 +3752,7 @@ jobs:
               if (trace) { ILOG(_L("Tick: LockHeap, nvec=%d handle=%d"), iMachine.nvec, iFrame->Handle()); }
               iFrame->LockHeap();
               u32* px = (u32*)iFrame->DataAddress();
-              const TInt strideBytes = iFrame->DataStride();
+              const TInt strideBytes = CFbsBitmap::ScanLineLength(KCrtW, EColor16MU);   // DataStride() is newer than S60v3
               if (trace) { ILOG(_L("Tick: px=0x%x strideBytes=%d"), (TUint)px, strideBytes); }
               if (px && strideBytes >= KCrtW * 4)
                   {
