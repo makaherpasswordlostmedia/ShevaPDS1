@@ -4406,6 +4406,8 @@ jobs:
           export PATH=$PWD/tc/gnupoc-bin:$PWD/tc/csl-gcc/bin:$PATH
           # SDK 3.0 has no layered include dirs
           sed -i '/platform_paths.hrh/d; /APP_LAYER_SYSTEMINCLUDE/d' s60v3/group/imlacpds1.mmp
+          # GCC 3.4.3: no RTTI in Symbian code; SDK 3.0 headers pull in text layout from form.dll
+          sed -i 's/-fno-strict-aliasing/-fno-strict-aliasing -fno-rtti/; s/^LIBRARY         fbscli.lib/LIBRARY         form.lib fbscli.lib/' s60v3/group/imlacpds1.mmp
           # SDK headers are lowercased on Linux
           find s60v3/src s60v3/data -type f -exec sed -i -E 's/^(#include <[^>]+>)/\L\1/' {} +
           echo '// offline build' > s60v3/group/imlac_config.hrh
