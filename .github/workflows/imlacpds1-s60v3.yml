@@ -4371,84 +4371,80 @@ jobs:
           name: host-preview
           path: s60v3/host_test/out/preview.png
 
+
   build:
-    name: Build imlacpds1 (s60v3)
+    name: Compile with S60 3rd SDK, Symbian 9.1 (E65 + E72)
     needs: sources
-    runs-on: windows-latest
-    timeout-minutes: 15
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
     steps:
       - uses: actions/download-artifact@v4
-        with:
-          name: s60v3-src
-          path: s60v3
-
-      - uses: actions/cache/restore@v5
-        name: Check SDK
-        id: cache_sdk
-        with:
-          path: symbiansdk.zip
-          key: symbian-sdk
-
-      - name: Download SDK
-        if: steps.cache_sdk.outputs.cache-hit != 'true'
-        run: Invoke-WebRequest https://nnp.nnchan.ru/dl/symbiansr1_gcce_workflow.zip -OutFile symbiansdk.zip
-
-      - name: Cache SDK
-        if: steps.cache_sdk.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v5
-        with:
-          path: symbiansdk.zip
-          key: symbian-sdk
-
-      - name: Extract SDK
-        run: Expand-Archive symbiansdk.zip -DestinationPath .
-
-      - name: Configure (offline / LAN switch)
+        with: { name: s60v3-src, path: s60v3 }
+      - name: Host packages
         run: |
-          if ('${{ inputs.net }}' -eq 'true') {
-            Set-Content s60v3/group/imlac_config.hrh '#define IMLAC_NET'
-          } else {
-            Set-Content s60v3/group/imlac_config.hrh '// offline build'
-          }
-          Get-Content s60v3/group/imlac_config.hrh
-
-      - name: Compile S60v3 build
+          sudo dpkg --add-architecture i386
+          sudo apt-get update
+          sudo apt-get install -y libc6:i386 unshield flex bison zlib1g-dev unzip curl build-essential
+      - name: Toolchain + SDK 3.0
         run: |
-          $SDK = "$pwd/SDK/"
-          $Env:EPOCROOT = "$SDK".Substring(2)
-          $Env:SBS_GCCE441BIN = "$pwd/GCCE/bin"
-          cmd /c "$SDK/epoc32/tools/sbs\bin\sbs.bat -b s60v3/group/bld.inf -c armv5_urel_gcce -f - -m $SDK/epoc32/build/ImlacPDS1/makefile -j 4"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if (-not (Test-Path "$SDK/epoc32/release/armv5/urel/imlacpds1.exe")) { throw "imlacpds1.exe was not produced" }
-
-      - name: Package SIS
+          git clone --depth 1 https://github.com/RetroSym/symbian-s60v3-toolchain.git tc
+          WITH_FP1=0 sh tc/setup.sh
+          # S60 3rd Edition SDK (Symbian 9.1). The archive name differs between mirrors.
+          AO=https://archive.org/download/nokia_sdks_n_dev_tools
+          TOP=$PWD/tc
+          for f in S60-SDK-0616-3.0-mr.3.749.zip S60_3rd_SDK_v1.0.zip S60_3rd_SDK_v1_0.zip; do
+            rm -rf $TOP/s60_30
+            curl -fL --retry 3 -o sdk30.zip $AO/$f || continue
+            (cd $TOP/gnupoc/gnupoc-package-1.22/sdks && ./install_gnupoc_s60_30 $GITHUB_WORKSPACE/sdk30.zip $TOP/s60_30) || continue
+            test -f $TOP/s60_30/epoc32/include/e32base.h && { echo "SDK 3.0 from $f"; break; }
+          done
+          test -f $TOP/s60_30/epoc32/include/e32base.h || { echo "::error::no usable S60 3.0 SDK archive"; exit 1; }
+          find $TOP/s60_30/epoc32/tools -name '*.pm' -o -name '*.pl' | xargs perl -pi -e 's/\bdefined\s*\(\s*([%@])/(\1/g; s/\bdefined\s+([%@])/\1/g'
+      - name: Compile
         run: |
-          $SDK = "$pwd/SDK/"
-          cd s60v3/sis
-          (Get-Content imlacpds1.pkg).Replace('$(EPOCROOT)', "$SDK").Replace('$(PLATFORM)', 'armv5').Replace('$(TARGET)', 'urel') | Set-Content imlacpds1.pkg
-          cmd /c "$SDK/epoc32/tools/makesis.exe imlacpds1.pkg imlacpds1.sis"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          export EPOCROOT=$PWD/tc/s60_30/
+          export PATH=$PWD/tc/gnupoc-bin:$PWD/tc/csl-gcc/bin:$PATH
+          # SDK 3.0 has no layered include dirs
+          sed -i '/platform_paths.hrh/d; /APP_LAYER_SYSTEMINCLUDE/d' s60v3/group/imlacpds1.mmp
+          # SDK headers are lowercased on Linux
+          find s60v3/src s60v3/data -type f -exec sed -i -E 's/^(#include <[^>]+>)/\L\1/' {} +
+          echo '// offline build' > s60v3/group/imlac_config.hrh
+          cd s60v3/group
+          bldmake bldfiles
+          abld build gcce urel 2>&1 | tee ../../build.log
+          R=${EPOCROOT}epoc32
+          S=$GITHUB_WORKSPACE/stage/epoc32
+          mkdir -p $S/release/armv5/urel $S/data/z/resource/apps $S/data/z/private/10003a3f/import/apps
+          cp $R/release/gcce/urel/imlacpds1.exe $S/release/armv5/urel/
+          cp $(find $R/data -iname imlacpds1.rsc | head -1) $S/data/z/resource/apps/imlacpds1.rsc
+          cp $(find $R/data -iname imlacpds1_reg.rsc | head -1) $S/data/z/private/10003a3f/import/apps/imlacpds1_reg.rsc
+      - uses: actions/upload-artifact@v4
+        with: { name: fp2-stage, path: stage }
 
-      # S60 3rd Edition refuses unsigned SIS files. A self-signed one installs on most phones when the app
-      # needs no restricted capabilities (the offline build needs none; LAN adds NetworkServices, also OK).
-      - name: Self-sign SIS (if the SDK ships makekeys/signsis)
-        continue-on-error: true
+  package:
+    name: Package and self-sign SIS
+    needs: build
+    runs-on: windows-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: s60v3-src, path: s60v3 }
+      - uses: actions/download-artifact@v4
+        with: { name: fp2-stage, path: stage }
+      - name: makesis + signsis
+        shell: pwsh
         run: |
+          Invoke-WebRequest https://nnp.nnchan.ru/dl/symbiansr1_gcce_workflow.zip -OutFile symbiansdk.zip
+          Expand-Archive symbiansdk.zip -DestinationPath .
           $T = "$pwd/SDK/epoc32/tools"
-          if ((Test-Path "$T/makekeys.exe") -and (Test-Path "$T/signsis.exe")) {
-            cd s60v3/sis
-            & "$T/makekeys.exe" -cert -password imlac -len 2048 -dname "CN=ImlacPDS1 OR=Sheva CO=GB" imlac.key imlac.cer
-            & "$T/signsis.exe" imlacpds1.sis imlacpds1_selfsigned.sis imlac.cer imlac.key imlac
-          } else {
-            Write-Host "makekeys.exe / signsis.exe not found in the SDK - sign imlacpds1.sis yourself (Open Signed / own cert)"
-          }
-
+          $STAGE = "$pwd/stage/"
+          cd s60v3/sis
+          (Get-Content imlacpds1.pkg).Replace('$(EPOCROOT)', $STAGE).Replace('$(PLATFORM)', 'armv5').Replace('$(TARGET)', 'urel') | Set-Content imlacpds1.pkg
+          & "$T/makesis.exe" imlacpds1.pkg imlacpds1.sis
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          & "$T/makekeys.exe" -cert -password imlac -len 2048 -dname "CN=ImlacPDS1 OR=Sheva CO=GB" imlac.key imlac.cer
+          & "$T/signsis.exe" imlacpds1.sis imlacpds1_selfsigned.sis imlac.cer imlac.key imlac
       - uses: actions/upload-artifact@v4
         with:
           name: imlacpds1-s60v3
-          path: |
-            s60v3/sis/imlacpds1.sis
-            s60v3/sis/imlacpds1_selfsigned.sis
-            SDK/epoc32/release/armv5/urel/imlacpds1.exe
-            SDK/epoc32/release/armv5/urel/imlacpds1.exe.sym
-          if-no-files-found: warn
+          path: s60v3/sis/*.sis
+          if-no-files-found: error
