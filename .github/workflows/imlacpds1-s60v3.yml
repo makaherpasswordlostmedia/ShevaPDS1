@@ -4385,7 +4385,14 @@ jobs:
           sudo dpkg --add-architecture i386
           sudo apt-get update
           sudo apt-get install -y libc6:i386 unshield flex bison zlib1g-dev unzip curl build-essential
+      - name: Restore SDK cache
+        id: sdk
+        uses: actions/cache/restore@v4
+        with:
+          path: tc
+          key: s60-30-gcce343-v1
       - name: Toolchain + SDK 3.0
+        if: steps.sdk.outputs.cache-hit != 'true'
         run: |
           git clone --depth 1 https://github.com/RetroSym/symbian-s60v3-toolchain.git tc
           WITH_FP1=0 sh tc/setup.sh
@@ -4400,6 +4407,18 @@ jobs:
           done
           test -f $TOP/s60_30/epoc32/include/e32base.h || { echo "::error::no usable S60 3.0 SDK archive"; exit 1; }
           find $TOP/s60_30/epoc32/tools -name '*.pm' -o -name '*.pl' | xargs perl -pi -e 's/\bdefined\s*\(\s*([%@])/(\1/g; s/\bdefined\s+([%@])/\1/g'
+      - name: Trim toolchain before caching
+        if: steps.sdk.outputs.cache-hit != 'true'
+        run: |
+          rm -rf tc/s60_32 sdk30.zip
+          find tc -type f \( -name '*.zip' -o -name '*.tar.gz' -o -name '*.tar.bz2' \) -not -path 'tc/s60_30/*' -delete
+          du -sh tc
+      - name: Save SDK cache
+        if: steps.sdk.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: tc
+          key: s60-30-gcce343-v1
       - name: Compile
         run: |
           export EPOCROOT=$PWD/tc/s60_30/
@@ -4420,6 +4439,12 @@ jobs:
           cp $R/release/gcce/urel/imlacpds1.exe $S/release/armv5/urel/
           cp $(find $R/data -iname imlacpds1.rsc | head -1) $S/data/z/resource/apps/imlacpds1.rsc
           cp $(find $R/data -iname imlacpds1_reg.rsc | head -1) $S/data/z/private/10003a3f/import/apps/imlacpds1_reg.rsc
+      - name: Collect signing tools from SDK 3.0
+        run: |
+          mkdir -p stage/signtools
+          find tc/s60_30/epoc32/tools -maxdepth 1 -type f \( -iname 'makekeys.exe' -o -iname 'signsis.exe' -o -iname '*.dll' \) -exec cp {} stage/signtools/ \;
+          ls -l stage/signtools
+          test -f stage/signtools/makekeys.exe && test -f stage/signtools/signsis.exe
       - uses: actions/upload-artifact@v4
         with: { name: fp2-stage, path: stage }
 
@@ -4443,8 +4468,9 @@ jobs:
           (Get-Content imlacpds1.pkg).Replace('$(EPOCROOT)', $STAGE).Replace('$(PLATFORM)', 'armv5').Replace('$(TARGET)', 'urel') | Set-Content imlacpds1.pkg
           & "$T/makesis.exe" imlacpds1.pkg imlacpds1.sis
           if ($LASTEXITCODE -ne 0) { exit 1 }
-          & "$T/makekeys.exe" -cert -password imlac -len 2048 -dname "CN=ImlacPDS1 OR=Sheva CO=GB" imlac.key imlac.cer
-          & "$T/signsis.exe" imlacpds1.sis imlacpds1_selfsigned.sis imlac.cer imlac.key imlac
+          & "$STAGE/signtools/makekeys.exe" -cert -password imlac -len 2048 -dname "CN=ImlacPDS1 OR=Sheva CO=GB" imlac.key imlac.cer
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          & "$STAGE/signtools/signsis.exe" imlacpds1.sis imlacpds1_selfsigned.sis imlac.cer imlac.key imlac
       - uses: actions/upload-artifact@v4
         with:
           name: imlacpds1-s60v3
